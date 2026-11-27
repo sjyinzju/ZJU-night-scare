@@ -469,10 +469,9 @@ export default function InteriorOverlay({
       const mapHeight = spanZ * scale;
       const offsetX = (width - mapWidth) / 2;
       const offsetY = (height - mapHeight) / 2;
-      // The authored theater was exported with its plan's horizontal axis
-      // opposite to the player's first-person reading. Mirror only theater X;
-      // gameplay coordinates, objectives and collision remain unchanged.
-      const mapX = building.id === "little-theater"
+      // These authored plans read left-to-right in the opposite direction.
+      const mirrorX = building.id === "medical-library" || building.id === "little-theater";
+      const mapX = mirrorX
         ? (x: number) => offsetX + (snapshot.bounds.maxX - x) * scale
         : (x: number) => offsetX + (x - snapshot.bounds.minX) * scale;
       // The authored Baisha model reads more naturally with the dormitory at
@@ -637,6 +636,7 @@ export default function InteriorOverlay({
         const bodyY = mapY(snapshot.fallenPerson.z);
         context.save();
         context.translate(bodyX, bodyY);
+        if (mirrorX) context.scale(-1, 1);
         context.rotate(-0.72);
         context.strokeStyle = "#f4f4f1";
         context.fillStyle = "#f4f4f1";

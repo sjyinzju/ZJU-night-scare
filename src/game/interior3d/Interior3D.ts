@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { RectAreaLightUniformsLib } from "three/examples/jsm/lights/RectAreaLightUniformsLib.js";
 import { buildRoom, classifyRoom, type AABB, type InteriorGuideNode, type RoomBuildResult, type RoomKind } from "./buildRoom";
 import { getInteriorBlueprint, type InteriorBlueprint } from "./interiorBlueprints";
 import {
@@ -72,10 +71,6 @@ import {
 } from "./medicalBasementData";
 import { TheaterGameplayRuntime } from "./TheaterGameplayRuntime";
 import { theaterFloorHeightAt, type TheaterModal, type TheaterSnapshot } from "./theaterData";
-
-// RectAreaLight participates from the first library frame, even at intensity
-// zero. Its shader requires LTC textures before any material is rendered.
-RectAreaLightUniformsLib.init();
 
 export type InteriorAssetState = "loading" | "ready" | "failed";
 export type BaishaGameplayPhase = "photo" | "balcony" | "computer" | "paused" | "complete";
@@ -269,7 +264,7 @@ export class Interior3D {
   private readonly nearFillLight: THREE.PointLight;
   private readonly bloodLight: THREE.PointLight;
   private readonly outsideRedLight: THREE.PointLight;
-  private readonly outsideWindowLight: THREE.RectAreaLight;
+  private readonly libraryCourtyardLight: THREE.SpotLight;
   private readonly libraryPursuitLight: THREE.PointLight;
 
   private room: RoomBuildResult;
@@ -702,14 +697,14 @@ export class Interior3D {
     this.outsideRedLight.position.set(2.4, 1.25, 34.5);
     this.scene.add(this.outsideRedLight);
 
-    // Graze the authored window facade at x = 11.13 from just in front of it.
-    // The area light faces the windows; the yard and opposite wall lie behind
-    // its emitting plane and must not receive the former courtyard-wide wash.
-    this.outsideWindowLight = new THREE.RectAreaLight(0x8995ab, 0, 17, 5);
-    this.outsideWindowLight.visible = false;
-    this.outsideWindowLight.position.set(10.83, 3.8, 40.0);
-    this.outsideWindowLight.lookAt(11.13, 3.8, 40.0);
-    this.scene.add(this.outsideWindowLight);
+    // Light the facade opposite the courtyard entrance. A localized cone also
+    // avoids evaluating the area-light shader across the whole library.
+    this.libraryCourtyardLight = new THREE.SpotLight(0xe1d7c4, 0, 13, 0.88, 0.72, 1.65);
+    this.libraryCourtyardLight.name = "library_courtyard_facade_light";
+    this.libraryCourtyardLight.visible = false;
+    this.libraryCourtyardLight.position.set(5.7, 4.6, 51.5);
+    this.libraryCourtyardLight.target.position.set(11.13, 3.0, 51.5);
+    this.scene.add(this.libraryCourtyardLight, this.libraryCourtyardLight.target);
 
     this.libraryPursuitLight = new THREE.PointLight(0xff1025, 0, 7.5, 1.85);
     this.libraryPursuitLight.name = "library_return_pursuit_light";
@@ -746,7 +741,7 @@ export class Interior3D {
       // recompile the whole library and freezing movement for seconds right
       // when the player walks back in from the courtyard.
       this.outsideRedLight.visible = true;
-      this.outsideWindowLight.visible = true;
+      this.libraryCourtyardLight.visible = true;
       // Same rule for the return-pursuit light: it switches on when the
       // player crosses z = 3.4 heading back to the shelves, which must not
       // recompile anything mid-walk. Intensity stays 0 until then.
@@ -1381,7 +1376,7 @@ export class Interior3D {
       const approachX = Math.max(reveal.approachMinX ?? 0, reveal.body.x - 2.05) + 0.35;
       const dx = approachX - reveal.body.x;
       const dz = Math.sqrt(Math.max(0.5, targetDistance * targetDistance - dx * dx));
-      target = new THREE.Vector3(approachX, reveal.body.y, reveal.body.z - dz);
+      target = new THREE.Vector3(approachX, reveal.body.y, reveal.body.z + dz);
       activationRadius = 0.45;
       label = this.debugFallStaged ? "跨入坠楼触发距离" : "坠楼触发距离外";
       this.debugFallStaged = !this.debugFallStaged;
@@ -4513,43 +4508,12 @@ export class Interior3D {
     if (this.fallBodyFill) {
       this.fallBodyFill.intensity = 4.2;
     }
-    const reveal = this.assetHandle?.meta?.fallReveal;
-    if (reveal) {
-      // The root pivot sits near one limb in the authored GLB. Aim at the
-      // visible mesh bounds so the whole prone figure, not the empty pivot, is
-      // centred when the story glass clears.
-      const target = new THREE.Vector3(reveal.body.x, reveal.body.y, reveal.body.z);
-      if (this.fallenLinwei) {
-        const box = new THREE.Box3().setFromObject(this.fallenLinwei);
-        if (!box.isEmpty()) box.getCenter(target);
-      }
-      // The trigger fires before the player reaches the body. During the
-      // full-screen impact frame, advance to a clear courtyard vantage on the
-      // same approach line so the partition cannot occlude the final reveal.
-      const approach = new THREE.Vector3(
-        this.camera.position.x - target.x,
-        0,
-        this.camera.position.z - target.z,
-      );
-      if (approach.lengthSq() > 0.001) {
-        approach.normalize().multiplyScalar(3.8);
-        const desired = new THREE.Vector3(target.x + approach.x, this.camera.position.y, target.z + approach.z);
-        const safe = this.findNearestAssetClearPoint(desired);
-        this.camera.position.set(
-          safe.x,
-          this.room.floorHeightAt(safe.x, safe.z) + this.crouchState.eyeHeight,
-          safe.z,
-        );
-      }
-      const dx = target.x - this.camera.position.x;
-      const dz = target.z - this.camera.position.z;
-      const horizontalDistance = Math.max(0.1, Math.hypot(dx, dz));
-      const pitch = Math.atan2(target.y - this.camera.position.y, horizontalDistance);
-      this.cameraController.setLook(Math.atan2(-dx, -dz), pitch);
-      // `lookAt` is the final visual authority for this one-shot cinematic;
-      // it avoids Euler-order drift between yaw and a steep downward pitch.
-      this.camera.lookAt(target);
-    }
+    const target = this.fallSpotlightTarget?.position;
+    if (!target) return;
+    const dx = target.x - this.camera.position.x;
+    const dz = target.z - this.camera.position.z;
+    const pitch = Math.atan2(target.y - this.camera.position.y, Math.hypot(dx, dz));
+    this.cameraController.setLook(Math.atan2(-dx, -dz), pitch);
   }
 
   private setFallenLinweiAppearance(revealed: boolean): void {
@@ -6004,14 +5968,15 @@ export class Interior3D {
   }
 
   private isInLibraryExterior(): boolean {
-    return this.roomKind === "library" && this.camera.position.x > 2.35 && this.camera.position.z > 13.5;
+    // The authored courtyard starts beyond the end wall at z = 32.9 and
+    // spans the space between the shelf-room partition and the far facade.
+    const { x, z } = this.camera.position;
+    return this.roomKind === "library" && x > 2.35 && x < 11.2 && z > 32.9;
   }
 
   private updateLibraryStorm(t: number): void {
     if (this.roomKind !== "library") return;
-    const sceneId = this.storySceneId;
-    const storyAllowsStorm = sceneId === "library_fall" || sceneId === "dorm_baiqiu";
-    const exterior = storyAllowsStorm && this.isInLibraryExterior();
+    const exterior = this.isInLibraryExterior();
 
     if (exterior !== this.libraryStormActive) {
       this.libraryStormActive = exterior;
@@ -6033,8 +5998,8 @@ export class Interior3D {
     }
 
     const lightning = exterior && t < this.lightningFlashUntil;
-    const windowTarget = exterior ? (lightning ? 1.8 : 0.45) : 0;
-    this.outsideWindowLight.intensity = THREE.MathUtils.lerp(this.outsideWindowLight.intensity, windowTarget, 0.2);
+    const facadeIntensity = exterior ? (lightning ? 58 : 24) : 0;
+    this.libraryCourtyardLight.intensity = THREE.MathUtils.lerp(this.libraryCourtyardLight.intensity, facadeIntensity, 0.2);
   }
 
   private updateLibraryCeilingLights(t: number): void {
@@ -6448,6 +6413,7 @@ export class Interior3D {
       const trigger = triggers[i];
       if (trigger.triggered || !trigger.glow.visible) continue;
       const fallReveal = trigger.sceneId === "library_fall" ? this.assetHandle?.meta?.fallReveal : undefined;
+      if (fallReveal && !this.isInLibraryExterior()) continue;
       if (fallReveal?.approachMinX !== undefined && p.x < fallReveal.approachMinX) continue;
       const targetX = fallReveal?.body.x ?? trigger.position.x;
       const targetZ = fallReveal?.body.z ?? trigger.position.z;

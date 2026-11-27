@@ -707,7 +707,7 @@ function getPreviewViewpoint(
   return getAuthoredViewpoint(root, source.viewpointName);
 }
 
-function tuneLoadedScene(root: THREE.Group): void {
+function tuneLoadedScene(root: THREE.Group, skipOpaqueJpegAlphaTest = false): void {
   root.name = "medical-library-asset";
   const tunedMaterials = new Set<THREE.Material>();
   const tunedTextures = new Set<THREE.Texture>();
@@ -722,6 +722,13 @@ function tuneLoadedScene(root: THREE.Group): void {
       if (tunedMaterials.has(mat)) continue;
       tunedMaterials.add(mat);
       const standard = mat as THREE.MeshStandardMaterial;
+      // The library export marks its opaque JPEGs as alpha masks. Dropping
+      // the no-op cutoff also lets their flashlight shadows skip texture reads.
+      if (skipOpaqueJpegAlphaTest && standard.map?.userData.mimeType === "image/jpeg"
+        && standard.alphaTest > 0 && standard.opacity >= standard.alphaTest
+        && !standard.transparent && !standard.alphaMap && !standard.vertexColors && !standard.alphaToCoverage) {
+        standard.alphaTest = 0;
+      }
       for (const texture of [standard.map, standard.normalMap, standard.roughnessMap, standard.metalnessMap]) {
         if (!texture || tunedTextures.has(texture)) continue;
         tunedTextures.add(texture);
@@ -1026,7 +1033,8 @@ export async function loadInteriorAsset(req: InteriorAssetRequest): Promise<Inte
   }
   const [gltf, ...extras] = parsedModels;
   const authoredBaseRoot = gltf.scene as THREE.Group;
-  tuneLoadedScene(authoredBaseRoot);
+  const isLibrary = req.buildingId === "medical-library" && req.roomKind === "library";
+  tuneLoadedScene(authoredBaseRoot, isLibrary);
   applySourceOffset(authoredBaseRoot, source, req.medicalSegment);
   const bounds = new THREE.Box3().setFromObject(authoredBaseRoot);
   const theaterMeta = meta?.theaterGameplay;
@@ -1075,7 +1083,7 @@ export async function loadInteriorAsset(req: InteriorAssetRequest): Promise<Inte
   });
   const baseRoot = req.buildingId === "dorm-baisha" && req.roomKind === "dorm"
     ? batchStaticScene(authoredBaseRoot, baishaPreserveNames, { name: "baisha-static-batches" })
-    : req.buildingId === "medical-library" && req.roomKind === "library"
+    : isLibrary
       ? batchStaticScene(authoredBaseRoot, libraryPreserveNames, {
           name: "library-static-batches",
           spatialCellSize: 10,
